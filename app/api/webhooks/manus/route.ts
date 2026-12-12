@@ -5,6 +5,16 @@ import { enrollInSequence } from "@/lib/brevo";
 // Default Brevo list ID for new leads — override via env if needed
 const BREVO_LEADS_LIST_ID = parseInt(process.env.BREVO_LEADS_LIST_ID ?? "1", 10);
 
+// Brevo (and its nurture sequence) is strictly for leads that came from ads.
+// Meta fills utm_source with its site_source_name: fb, ig, an (Audience
+// Network) or msg (Messenger). Organic leads (website, LinkedIn, referrals)
+// are still saved in G2M but never enrolled in Brevo.
+// Must match isAdLead() in vr-website api/lead.ts.
+const AD_SOURCES = new Set(["fb", "ig", "an", "msg", "facebook", "instagram"]);
+function isAdLead(utmSource?: string | null): boolean {
+  return !!utmSource && AD_SOURCES.has(utmSource.trim().toLowerCase());
+}
+
 export async function POST(request: NextRequest) {
   // 1. Authenticate — x-manus-secret header check
   const secret = request.headers.get("x-manus-secret");
@@ -55,16 +65,18 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Failed to save lead" }, { status: 500 });
   }
 
-  // 3. Enroll in Brevo sequence (non-blocking on failure — lead is already saved)
-  try {
-    const nameParts = (body.name ?? "").split(" ");
-    await enrollInSequence(body.email, BREVO_LEADS_LIST_ID, {
-      FIRSTNAME: nameParts[0] ?? undefined,
-      LASTNAME: nameParts.slice(1).join(" ") || undefined,
-      PHONE: body.phone ?? undefined,
-    });
-  } catch (err) {
-    console.error("Brevo enroll error (non-fatal):", err);
+  // 3. Enroll in Brevo sequence, ad leads only (non-blocking on failure — lead is already saved)
+  if (isAdLead(body.utm_source)) {
+    try {
+      const nameParts = (body.name ?? "").split(" ");
+      await enrollInSequence(body.email, BREVO_LEADS_LIST_ID, {
+        FIRSTNAME: nameParts[0] ?? undefined,
+        LASTNAME: nameParts.slice(1).join(" ") || undefined,
+        PHONE: body.phone ?? undefined,
+      });
+    } catch (err) {
+      console.error("Brevo enroll error (non-fatal):", err);
+    }
   }
 
   return NextResponse.json({ success: true });
